@@ -173,12 +173,42 @@ ts-node migrations/initialize.ts
 - **Один payment_mint на marketplace** — multi-token в v2.
 - **`cancel_before_ship` требует две подписи** (signer + buyer_signer_payer): если seller инициирует, buyer тоже должен подписать. Защита от форс-cancel.
 
+## Frontend (`frontend/`)
+
+В корне репо лежит React-фронтенд, целиком работающий с программой через Anchor IDL.
+
+**Стек:** Vite 8 + React 19 + TypeScript + Tailwind v4 + `@solana/wallet-adapter-react` + `@coral-xyz/anchor`.
+
+**Что умеет:**
+
+- Подключение Phantom / Solflare; переключение `localnet` / `devnet` / `mainnet-beta`.
+- Чтение Config PDA (live), показ admin / pending / treasury / fee / timeout / counters.
+- `initialize_config` через UI (если PDA не существует).
+- **Trades**: создать escrow (buyer), список своих/всех escrow с фильтрами по статусу, роли (buyer/seller), counterparty, текстовому поиску, сортировкой по дате/сумме и пагинацией.
+  - Контекстные кнопки: `mark_shipped`, `confirm_received`, `claim_timeout`, `cancel_before_ship` — появляются только когда применимы по статусу и роли.
+- **Admin** (виден только текущему admin / pending admin):
+  - Treasury ATA + текущий баланс комиссий (читается напрямую из SPL ATA, отдельной `withdraw_fees` инструкции нет — treasury владеет ATA и тратит токены любым SPL-tx).
+  - `update_config` (fee, timeout, treasury, paused) + быстрый toggle Pause/Unpause.
+  - Двухшаговая передача admin: `propose_admin` → `accept_admin` (или `cancel_admin_transfer` со стороны текущего admin).
+- **Events**: последние 100 транзакций программы парсятся через `EventParser`, показывается история всех событий (`EscrowCreated`, `EscrowShipped`, `EscrowCompleted`, `EscrowRefunded`, `ConfigUpdated`, `AdminTransfer*`) с фильтром по типу.
+
+**Запуск:**
+
+```bash
+cd frontend
+npm install
+npm run dev          # http://localhost:5173 (или 5174 если занят)
+npm run build        # prod-сборка → dist/
+```
+
+IDL и типы лежат в `frontend/src/idl/` (копируются из `target/idl/` и `target/types/` после `anchor build`).
+
 ## Что дальше (роадмап)
 
-- [ ] Индексер на Helius webhooks → Postgres → GraphQL
-- [ ] TS SDK (`@ghostmarket/sdk`) с хелперами для фронта
-- [ ] Подключить готовый React-фронт к реальной программе
-- [ ] IPFS-загрузка через web3.storage
+- [ ] Индексер на Helius webhooks → Postgres → GraphQL (replace polling)
+- [ ] TS SDK (`@ghostmarket/sdk`) — выделить `frontend/src/program/*` в отдельный npm пакет
+- [ ] Listing-каталог в UI (off-chain метаданные, IPFS / Arweave)
+- [ ] Pre-flight баланс/ATA проверки + автоматический airdrop SOL для rent на devnet
 - [ ] **v2:** споры (бондированные арбитры)
 - [ ] **v2:** $GHOST токен и стейкинг
 - [ ] **v2:** multi-token marketplace

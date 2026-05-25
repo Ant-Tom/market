@@ -1,0 +1,32 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+  background-color: #0b0d12;
+  color: #e2e8f0;
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial;
+}
+
+.wallet-adapter-button {
+  background-color: #4f46e5 !important;
+  border-radius: 0.75rem !important;
+  height: 42px !important;
+  padding: 0 18px !important;
+  font-weight: 600 !important;
+  font-size: 0.875rem !important;
+}
+
+.wallet-adapter-button:hover {
+  background-color: #4338ca !important;
+}
+
+.wallet-adapter-modal {
+  z-index: 1000 !important;
+}
