@@ -15,7 +15,7 @@ pub struct ConfirmReceived<'info> {
         seeds = [CONFIG_SEED],
         bump = config.bump,
     )]
-    pub config: Account<'info, Config>,
+    pub config: Box<Account<'info, Config>>,
 
     #[account(
         mut,
@@ -29,19 +29,19 @@ pub struct ConfirmReceived<'info> {
         has_one = buyer @ EscrowError::NotBuyer,
         close = buyer,
     )]
-    pub escrow: Account<'info, Escrow>,
+    pub escrow: Box<Account<'info, Escrow>>,
 
     #[account(
         mut,
         seeds = [VAULT_SEED, escrow.key().as_ref()],
         bump = escrow.vault_bump,
     )]
-    pub vault: Account<'info, TokenAccount>,
+    pub vault: Box<Account<'info, TokenAccount>>,
 
     #[account(
         address = config.payment_mint @ EscrowError::InvalidMint
     )]
-    pub payment_mint: Account<'info, Mint>,
+    pub payment_mint: Box<Account<'info, Mint>>,
 
     #[account(
         init_if_needed,
@@ -49,7 +49,7 @@ pub struct ConfirmReceived<'info> {
         associated_token::mint = payment_mint,
         associated_token::authority = seller_pubkey,
     )]
-    pub seller_token_account: Account<'info, TokenAccount>,
+    pub seller_token_account: Box<Account<'info, TokenAccount>>,
 
     /// CHECK: верифицируется через escrow.seller
     #[account(address = escrow.seller)]
@@ -61,7 +61,7 @@ pub struct ConfirmReceived<'info> {
         associated_token::mint = payment_mint,
         associated_token::authority = treasury_pubkey,
     )]
-    pub treasury_token_account: Account<'info, TokenAccount>,
+    pub treasury_token_account: Box<Account<'info, TokenAccount>>,
 
     /// CHECK: верифицируется через config.treasury
     #[account(address = config.treasury)]
@@ -75,7 +75,7 @@ pub struct ConfirmReceived<'info> {
     pub system_program: Program<'info, System>,
 }
 
-pub fn handler(ctx: Context<ConfirmReceived>) -> Result<()> {
+pub(crate) fn handler(ctx: Context<ConfirmReceived>) -> Result<()> {
     let escrow = &mut ctx.accounts.escrow;
 
     require!(
@@ -87,6 +87,17 @@ pub fn handler(ctx: Context<ConfirmReceived>) -> Result<()> {
     let fee_amount = escrow.fee_amount;
     let decimals = ctx.accounts.payment_mint.decimals;
     let escrow_key = escrow.key();
+    let now = Clock::get()?.unix_timestamp;
+
+    // Read actual on-chain balance to defend against vault-dust griefing:
+    // if anyone front-runs SPL transfer to the vault PDA, those extra tokens
+    // are swept into treasury together with the fee, so close_account never
+    // fails on a non-zero balance.
+    let vault_balance = ctx.accounts.vault.amount;
+    require!(vault_balance >= amount_to_seller, EscrowError::InvalidEscrowState);
+    let to_treasury = vault_balance
+        .checked_sub(amount_to_seller)
+        .ok_or(EscrowError::MathOverflow)?;
 
     let signer_seeds: &[&[&[u8]]] = &[&[
         ESCROW_SEED,
@@ -111,7 +122,7 @@ pub fn handler(ctx: Context<ConfirmReceived>) -> Result<()> {
         decimals,
     )?;
 
-    if fee_amount > 0 {
+    if to_treasury > 0 {
         transfer_checked(
             CpiContext::new_with_signer(
                 ctx.accounts.token_program.to_account_info(),
@@ -123,7 +134,7 @@ pub fn handler(ctx: Context<ConfirmReceived>) -> Result<()> {
                 },
                 signer_seeds,
             ),
-            fee_amount,
+            to_treasury,
             decimals,
         )?;
     }
@@ -138,6 +149,9 @@ pub fn handler(ctx: Context<ConfirmReceived>) -> Result<()> {
         signer_seeds,
     ))?;
 
+    escrow.status = EscrowStatus::Completed;
+    escrow.finalized_at = now;
+
     let config = &mut ctx.accounts.config;
     config.total_volume = config.total_volume.saturating_add(amount_to_seller);
     config.total_fees_collected = config.total_fees_collected.saturating_add(fee_amount);
@@ -151,10 +165,11 @@ pub fn handler(ctx: Context<ConfirmReceived>) -> Result<()> {
     });
 
     msg!(
-        "Escrow {} completed | seller: {} | fee: {}",
+        "Escrow {} completed | seller: {} | fee: {} | dust_swept_to_treasury: {}",
         escrow_key,
         amount_to_seller,
-        fee_amount
+        fee_amount,
+        to_treasury.saturating_sub(fee_amount)
     );
 
     Ok(())

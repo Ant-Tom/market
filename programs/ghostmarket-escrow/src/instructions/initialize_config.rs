@@ -24,7 +24,7 @@ pub struct InitializeConfig<'info> {
     pub system_program: Program<'info, System>,
 }
 
-pub fn handler(
+pub(crate) fn handler(
     ctx: Context<InitializeConfig>,
     fee_bps: u16,
     timeout_seconds: i64,
@@ -37,6 +37,7 @@ pub fn handler(
 
     let config = &mut ctx.accounts.config;
     config.admin = ctx.accounts.admin.key();
+    config.pending_admin = Pubkey::default();
     config.treasury = ctx.accounts.admin.key();
     config.payment_mint = ctx.accounts.payment_mint.key();
     config.fee_bps = fee_bps;

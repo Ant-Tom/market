@@ -17,7 +17,7 @@ pub struct UpdateConfig<'info> {
     pub admin: Signer<'info>,
 }
 
-pub fn handler(
+pub(crate) fn handler(
     ctx: Context<UpdateConfig>,
     fee_bps: Option<u16>,
     timeout_seconds: Option<i64>,

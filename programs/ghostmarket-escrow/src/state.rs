@@ -4,6 +4,7 @@ use anchor_lang::prelude::*;
 #[derive(InitSpace)]
 pub struct Config {
     pub admin: Pubkey,
+    pub pending_admin: Pubkey,
     pub treasury: Pubkey,
     pub payment_mint: Pubkey,
     pub fee_bps: u16,
@@ -13,6 +14,18 @@ pub struct Config {
     pub total_fees_collected: u64,
     pub paused: bool,
     pub bump: u8,
+}
+
+#[event]
+pub struct AdminTransferProposed {
+    pub current_admin: Pubkey,
+    pub pending_admin: Pubkey,
+}
+
+#[event]
+pub struct AdminTransferAccepted {
+    pub old_admin: Pubkey,
+    pub new_admin: Pubkey,
 }
 
 #[account]
@@ -80,6 +93,7 @@ pub struct EscrowCompleted {
 pub struct EscrowRefunded {
     pub escrow: Pubkey,
     pub buyer: Pubkey,
+    pub initiator: Pubkey,
     pub amount: u64,
     pub reason: RefundReason,
 }

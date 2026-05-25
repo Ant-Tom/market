@@ -16,7 +16,7 @@ pub struct CreateEscrow<'info> {
         seeds = [CONFIG_SEED],
         bump = config.bump,
     )]
-    pub config: Account<'info, Config>,
+    pub config: Box<Account<'info, Config>>,
 
     #[account(
         init,
@@ -30,7 +30,7 @@ pub struct CreateEscrow<'info> {
         ],
         bump
     )]
-    pub escrow: Account<'info, Escrow>,
+    pub escrow: Box<Account<'info, Escrow>>,
 
     #[account(
         init,
@@ -40,19 +40,19 @@ pub struct CreateEscrow<'info> {
         token::mint = payment_mint,
         token::authority = escrow,
     )]
-    pub vault: Account<'info, TokenAccount>,
+    pub vault: Box<Account<'info, TokenAccount>>,
 
     #[account(
         address = config.payment_mint @ EscrowError::InvalidMint
     )]
-    pub payment_mint: Account<'info, Mint>,
+    pub payment_mint: Box<Account<'info, Mint>>,
 
     #[account(
         mut,
         associated_token::mint = payment_mint,
         associated_token::authority = buyer,
     )]
-    pub buyer_token_account: Account<'info, TokenAccount>,
+    pub buyer_token_account: Box<Account<'info, TokenAccount>>,
 
     #[account(mut)]
     pub buyer: Signer<'info>,
@@ -65,7 +65,7 @@ pub struct CreateEscrow<'info> {
     pub system_program: Program<'info, System>,
 }
 
-pub fn handler(
+pub(crate) fn handler(
     ctx: Context<CreateEscrow>,
     listing_id: [u8; 32],
     amount: u64,

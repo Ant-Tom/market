@@ -57,4 +57,12 @@ pub mod ghostmarket_escrow {
     pub fn cancel_before_ship(ctx: Context<CancelBeforeShip>) -> Result<()> {
         instructions::cancel_before_ship::handler(ctx)
     }
+
+    pub fn propose_admin(ctx: Context<ProposeAdmin>, new_admin: Pubkey) -> Result<()> {
+        instructions::propose_admin::handler(ctx, new_admin)
+    }
+
+    pub fn accept_admin(ctx: Context<AcceptAdmin>) -> Result<()> {
+        instructions::accept_admin::handler(ctx)
+    }
 }

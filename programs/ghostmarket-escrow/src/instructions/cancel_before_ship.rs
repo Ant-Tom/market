@@ -14,7 +14,7 @@ pub struct CancelBeforeShip<'info> {
         seeds = [CONFIG_SEED],
         bump = config.bump,
     )]
-    pub config: Account<'info, Config>,
+    pub config: Box<Account<'info, Config>>,
 
     #[account(
         mut,
@@ -27,19 +27,19 @@ pub struct CancelBeforeShip<'info> {
         bump = escrow.bump,
         close = buyer,
     )]
-    pub escrow: Account<'info, Escrow>,
+    pub escrow: Box<Account<'info, Escrow>>,
 
     #[account(
         mut,
         seeds = [VAULT_SEED, escrow.key().as_ref()],
         bump = escrow.vault_bump,
     )]
-    pub vault: Account<'info, TokenAccount>,
+    pub vault: Box<Account<'info, TokenAccount>>,
 
     #[account(
         address = config.payment_mint @ EscrowError::InvalidMint
     )]
-    pub payment_mint: Account<'info, Mint>,
+    pub payment_mint: Box<Account<'info, Mint>>,
 
     #[account(
         init_if_needed,
@@ -47,7 +47,7 @@ pub struct CancelBeforeShip<'info> {
         associated_token::mint = payment_mint,
         associated_token::authority = buyer,
     )]
-    pub buyer_token_account: Account<'info, TokenAccount>,
+    pub buyer_token_account: Box<Account<'info, TokenAccount>>,
 
     /// CHECK: верифицируется через escrow.buyer; mut нужен для close = buyer
     #[account(mut, address = escrow.buyer)]
@@ -76,7 +76,7 @@ pub struct CancelBeforeShip<'info> {
     pub system_program: Program<'info, System>,
 }
 
-pub fn handler(ctx: Context<CancelBeforeShip>) -> Result<()> {
+pub(crate) fn handler(ctx: Context<CancelBeforeShip>) -> Result<()> {
     let escrow = &mut ctx.accounts.escrow;
 
     require!(
@@ -84,14 +84,19 @@ pub fn handler(ctx: Context<CancelBeforeShip>) -> Result<()> {
         EscrowError::AlreadyShipped
     );
 
-    let total_to_refund = escrow
+    let expected_refund = escrow
         .amount
         .checked_add(escrow.fee_amount)
         .ok_or(EscrowError::MathOverflow)?;
 
+    // Refund the entire vault balance (defends against vault-dust griefing).
+    let vault_balance = ctx.accounts.vault.amount;
+    require!(vault_balance >= expected_refund, EscrowError::InvalidEscrowState);
+
     let decimals = ctx.accounts.payment_mint.decimals;
     let escrow_key = escrow.key();
     let signer_key = ctx.accounts.signer.key();
+    let buyer_key = escrow.buyer;
 
     let signer_seeds: &[&[&[u8]]] = &[&[
         ESCROW_SEED,
@@ -112,7 +117,7 @@ pub fn handler(ctx: Context<CancelBeforeShip>) -> Result<()> {
             },
             signer_seeds,
         ),
-        total_to_refund,
+        vault_balance,
         decimals,
     )?;
 
@@ -130,7 +135,7 @@ pub fn handler(ctx: Context<CancelBeforeShip>) -> Result<()> {
     escrow.status = EscrowStatus::Cancelled;
     escrow.finalized_at = now;
 
-    let reason = if signer_key == escrow.buyer {
+    let reason = if signer_key == buyer_key {
         RefundReason::BuyerCancelBeforeShip
     } else {
         RefundReason::SellerCancel
@@ -138,11 +143,18 @@ pub fn handler(ctx: Context<CancelBeforeShip>) -> Result<()> {
 
     emit!(EscrowRefunded {
         escrow: escrow_key,
-        buyer: escrow.buyer,
-        amount: total_to_refund,
+        buyer: buyer_key,
+        initiator: signer_key,
+        amount: vault_balance,
         reason,
     });
 
-    msg!("Escrow {} cancelled | initiator: {}", escrow_key, signer_key);
+    msg!(
+        "Escrow {} cancelled | initiator: {} | refund: {} (expected {})",
+        escrow_key,
+        signer_key,
+        vault_balance,
+        expected_refund
+    );
     Ok(())
 }

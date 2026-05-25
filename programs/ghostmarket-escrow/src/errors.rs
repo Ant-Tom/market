@@ -46,4 +46,10 @@ pub enum EscrowError {
 
     #[msg("Token account owner mismatch")]
     InvalidTokenOwner,
+
+    #[msg("No pending admin transfer to accept")]
+    NoPendingAdmin,
+
+    #[msg("Signer does not match pending admin")]
+    NotPendingAdmin,
 }

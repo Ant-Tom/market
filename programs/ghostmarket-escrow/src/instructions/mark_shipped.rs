@@ -22,7 +22,7 @@ pub struct MarkShipped<'info> {
     pub seller: Signer<'info>,
 }
 
-pub fn handler(
+pub(crate) fn handler(
     ctx: Context<MarkShipped>,
     tracking_hash: [u8; 32],
 ) -> Result<()> {
