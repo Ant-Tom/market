@@ -14,6 +14,7 @@ import {
   mintTo,
   getAssociatedTokenAddress,
   getAccount,
+  transfer,
 } from "@solana/spl-token";
 import { GhostmarketEscrow } from "../target/types/ghostmarket_escrow";
 import { expect } from "chai";
@@ -95,7 +96,7 @@ describe("ghostmarket-escrow", () => {
 
   it("initializes config", async () => {
     await program.methods
-      .initializeConfig(FEE_BPS, new BN(TIMEOUT_SECONDS))
+      .initializeConfig(FEE_BPS, new BN(TIMEOUT_SECONDS), treasury.publicKey)
       .accountsStrict({
         config: configPda,
         paymentMint: usdcMint,
@@ -109,6 +110,8 @@ describe("ghostmarket-escrow", () => {
     expect(cfg.feeBps).to.equal(FEE_BPS);
     expect(cfg.timeoutSeconds.toNumber()).to.equal(TIMEOUT_SECONDS);
     expect(cfg.admin.toBase58()).to.equal(admin.publicKey.toBase58());
+    expect(cfg.pendingAdmin.toBase58()).to.equal(PublicKey.default.toBase58());
+    expect(cfg.treasury.toBase58()).to.equal(treasury.publicKey.toBase58());
     expect(cfg.paymentMint.toBase58()).to.equal(usdcMint.toBase58());
     expect(cfg.paused).to.be.false;
   });
@@ -118,12 +121,6 @@ describe("ghostmarket-escrow", () => {
     const seller = await mkUser(usdcMint);
     const listingId = listingHash("iphone-15-pro-max-256gb-001");
     const amount = new BN(100_000_000);
-
-    await program.methods
-      .updateConfig(null, null, treasury.publicKey, null)
-      .accountsStrict({ config: configPda, admin: admin.publicKey })
-      .signers([admin])
-      .rpc();
 
     const escrow = escrowPda(buyer.kp.publicKey, seller.kp.publicKey, listingId);
     const vault = vaultPda(escrow);
@@ -486,6 +483,351 @@ describe("ghostmarket-escrow", () => {
       expect.fail("non-admin must be rejected");
     } catch (e: any) {
       expect(["NotAdmin", "ConstraintHasOne"]).to.include(e.error.errorCode.code);
+    }
+  });
+
+  it("rejects confirm_received before mark_shipped (M2)", async () => {
+    const buyer = await mkUser(usdcMint, 1_000_000_000);
+    const seller = await mkUser(usdcMint);
+    const listingId = listingHash("confirm-before-ship-test");
+    const escrow = escrowPda(buyer.kp.publicKey, seller.kp.publicKey, listingId);
+    const vault = vaultPda(escrow);
+
+    await program.methods
+      .createEscrow([...listingId], new BN(40_000_000))
+      .accountsStrict({
+        config: configPda,
+        escrow,
+        vault,
+        paymentMint: usdcMint,
+        buyerTokenAccount: buyer.ata,
+        buyer: buyer.kp.publicKey,
+        seller: seller.kp.publicKey,
+        tokenProgram: TOKEN_PROGRAM_ID,
+        associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      })
+      .signers([buyer.kp])
+      .rpc();
+
+    const treasuryAta = await getAssociatedTokenAddress(usdcMint, treasury.publicKey);
+
+    try {
+      await program.methods
+        .confirmReceived()
+        .accountsStrict({
+          config: configPda,
+          escrow,
+          vault,
+          paymentMint: usdcMint,
+          sellerTokenAccount: seller.ata,
+          sellerPubkey: seller.kp.publicKey,
+          treasuryTokenAccount: treasuryAta,
+          treasuryPubkey: treasury.publicKey,
+          buyer: buyer.kp.publicKey,
+          tokenProgram: TOKEN_PROGRAM_ID,
+          associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+          systemProgram: SystemProgram.programId,
+        })
+        .signers([buyer.kp])
+        .rpc();
+      expect.fail("confirm without shipped must be rejected");
+    } catch (e: any) {
+      expect(e.error.errorCode.code).to.equal("InvalidEscrowState");
+    }
+  });
+
+  describe("vault dust griefing (C1)", () => {
+    it("cancel still works when attacker funds the vault with dust", async () => {
+      const buyer = await mkUser(usdcMint, 1_000_000_000);
+      const seller = await mkUser(usdcMint);
+      const attacker = await mkUser(usdcMint, 1_000_000);
+      const listingId = listingHash("dust-cancel-test");
+      const amount = new BN(50_000_000);
+      const fee = (amount.toNumber() * FEE_BPS) / 10_000;
+
+      const escrow = escrowPda(buyer.kp.publicKey, seller.kp.publicKey, listingId);
+      const vault = vaultPda(escrow);
+
+      await program.methods
+        .createEscrow([...listingId], amount)
+        .accountsStrict({
+          config: configPda,
+          escrow,
+          vault,
+          paymentMint: usdcMint,
+          buyerTokenAccount: buyer.ata,
+          buyer: buyer.kp.publicKey,
+          seller: seller.kp.publicKey,
+          tokenProgram: TOKEN_PROGRAM_ID,
+          associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+          systemProgram: SystemProgram.programId,
+        })
+        .signers([buyer.kp])
+        .rpc();
+
+      // Attacker tries to brick the vault by sending 7 dust units.
+      await transfer(connection, attacker.kp, attacker.ata, vault, attacker.kp, 7);
+
+      const dustyBalance = Number((await getAccount(connection, vault)).amount);
+      expect(dustyBalance).to.equal(amount.toNumber() + fee + 7);
+
+      const buyerBefore = Number((await getAccount(connection, buyer.ata)).amount);
+
+      // cancel_before_ship should sweep the whole balance (including dust) to
+      // buyer and successfully close the vault.
+      await program.methods
+        .cancelBeforeShip()
+        .accountsStrict({
+          config: configPda,
+          escrow,
+          vault,
+          paymentMint: usdcMint,
+          buyerTokenAccount: buyer.ata,
+          buyer: buyer.kp.publicKey,
+          buyerSignerPayer: buyer.kp.publicKey,
+          signer: buyer.kp.publicKey,
+          tokenProgram: TOKEN_PROGRAM_ID,
+          associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+          systemProgram: SystemProgram.programId,
+        })
+        .signers([buyer.kp])
+        .rpc();
+
+      const buyerAfter = Number((await getAccount(connection, buyer.ata)).amount);
+      expect(buyerAfter - buyerBefore).to.equal(amount.toNumber() + fee + 7);
+
+      const vaultAfter = await connection.getAccountInfo(vault);
+      expect(vaultAfter).to.be.null;
+    });
+
+    it("confirm still works with dust; excess flows to treasury", async () => {
+      const buyer = await mkUser(usdcMint, 1_000_000_000);
+      const seller = await mkUser(usdcMint);
+      const attacker = await mkUser(usdcMint, 1_000_000);
+      const listingId = listingHash("dust-confirm-test");
+      const amount = new BN(70_000_000);
+      const fee = (amount.toNumber() * FEE_BPS) / 10_000;
+
+      const escrow = escrowPda(buyer.kp.publicKey, seller.kp.publicKey, listingId);
+      const vault = vaultPda(escrow);
+
+      await program.methods
+        .createEscrow([...listingId], amount)
+        .accountsStrict({
+          config: configPda,
+          escrow,
+          vault,
+          paymentMint: usdcMint,
+          buyerTokenAccount: buyer.ata,
+          buyer: buyer.kp.publicKey,
+          seller: seller.kp.publicKey,
+          tokenProgram: TOKEN_PROGRAM_ID,
+          associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+          systemProgram: SystemProgram.programId,
+        })
+        .signers([buyer.kp])
+        .rpc();
+
+      await program.methods
+        .markShipped([...listingHash("dust-track")])
+        .accountsStrict({ escrow, seller: seller.kp.publicKey })
+        .signers([seller.kp])
+        .rpc();
+
+      const dust = 13;
+      await transfer(connection, attacker.kp, attacker.ata, vault, attacker.kp, dust);
+
+      const treasuryAta = await getAssociatedTokenAddress(usdcMint, treasury.publicKey);
+      const treasuryBefore = Number((await getAccount(connection, treasuryAta)).amount);
+
+      await program.methods
+        .confirmReceived()
+        .accountsStrict({
+          config: configPda,
+          escrow,
+          vault,
+          paymentMint: usdcMint,
+          sellerTokenAccount: seller.ata,
+          sellerPubkey: seller.kp.publicKey,
+          treasuryTokenAccount: treasuryAta,
+          treasuryPubkey: treasury.publicKey,
+          buyer: buyer.kp.publicKey,
+          tokenProgram: TOKEN_PROGRAM_ID,
+          associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+          systemProgram: SystemProgram.programId,
+        })
+        .signers([buyer.kp])
+        .rpc();
+
+      const sellerBal = Number((await getAccount(connection, seller.ata)).amount);
+      expect(sellerBal).to.equal(amount.toNumber());
+
+      const treasuryAfter = Number((await getAccount(connection, treasuryAta)).amount);
+      expect(treasuryAfter - treasuryBefore).to.equal(fee + dust);
+
+      const vaultAfter = await connection.getAccountInfo(vault);
+      expect(vaultAfter).to.be.null;
+    });
+  });
+
+  describe("admin transfer (H1)", () => {
+    let newAdmin: Keypair;
+
+    beforeEach(async () => {
+      newAdmin = Keypair.generate();
+      await fundSol(newAdmin, 2);
+    });
+
+    it("non-admin cannot propose", async () => {
+      const stranger = Keypair.generate();
+      await fundSol(stranger);
+
+      try {
+        await program.methods
+          .proposeAdmin(newAdmin.publicKey)
+          .accountsStrict({ config: configPda, admin: stranger.publicKey })
+          .signers([stranger])
+          .rpc();
+        expect.fail("stranger must not propose admin");
+      } catch (e: any) {
+        expect(["NotAdmin", "ConstraintHasOne"]).to.include(e.error.errorCode.code);
+      }
+    });
+
+    it("rejects self-proposal and zero pubkey", async () => {
+      for (const candidate of [admin.publicKey, PublicKey.default]) {
+        try {
+          await program.methods
+            .proposeAdmin(candidate)
+            .accountsStrict({ config: configPda, admin: admin.publicKey })
+            .signers([admin])
+            .rpc();
+          expect.fail(`should reject ${candidate.toBase58()}`);
+        } catch (e: any) {
+          expect(e.error.errorCode.code).to.equal("InvalidPendingAdmin");
+        }
+      }
+    });
+
+    it("non-proposed cannot accept", async () => {
+      await program.methods
+        .proposeAdmin(newAdmin.publicKey)
+        .accountsStrict({ config: configPda, admin: admin.publicKey })
+        .signers([admin])
+        .rpc();
+
+      const stranger = Keypair.generate();
+      await fundSol(stranger);
+
+      try {
+        await program.methods
+          .acceptAdmin()
+          .accountsStrict({ config: configPda, newAdmin: stranger.publicKey })
+          .signers([stranger])
+          .rpc();
+        expect.fail("stranger must not accept admin");
+      } catch (e: any) {
+        expect(e.error.errorCode.code).to.equal("NotPendingAdmin");
+      }
+    });
+
+    it("cannot accept when there is no pending transfer", async () => {
+      // Cancel any active proposal first so we hit the NoPendingAdmin branch.
+      const cfg = await program.account.config.fetch(configPda);
+      if (cfg.pendingAdmin.toBase58() !== PublicKey.default.toBase58()) {
+        await program.methods
+          .cancelAdminTransfer()
+          .accountsStrict({ config: configPda, admin: admin.publicKey })
+          .signers([admin])
+          .rpc();
+      }
+
+      try {
+        await program.methods
+          .acceptAdmin()
+          .accountsStrict({ config: configPda, newAdmin: newAdmin.publicKey })
+          .signers([newAdmin])
+          .rpc();
+        expect.fail("should reject when no pending admin");
+      } catch (e: any) {
+        expect(e.error.errorCode.code).to.equal("NoPendingAdmin");
+      }
+    });
+
+    it("happy path: propose → accept rotates admin and clears pending", async () => {
+      await program.methods
+        .proposeAdmin(newAdmin.publicKey)
+        .accountsStrict({ config: configPda, admin: admin.publicKey })
+        .signers([admin])
+        .rpc();
+
+      const mid = await program.account.config.fetch(configPda);
+      expect(mid.pendingAdmin.toBase58()).to.equal(newAdmin.publicKey.toBase58());
+      expect(mid.admin.toBase58()).to.equal(admin.publicKey.toBase58());
+
+      await program.methods
+        .acceptAdmin()
+        .accountsStrict({ config: configPda, newAdmin: newAdmin.publicKey })
+        .signers([newAdmin])
+        .rpc();
+
+      const after = await program.account.config.fetch(configPda);
+      expect(after.admin.toBase58()).to.equal(newAdmin.publicKey.toBase58());
+      expect(after.pendingAdmin.toBase58()).to.equal(PublicKey.default.toBase58());
+
+      // Rotate it back so the rest of the suite keeps using the original admin.
+      await program.methods
+        .proposeAdmin(admin.publicKey)
+        .accountsStrict({ config: configPda, admin: newAdmin.publicKey })
+        .signers([newAdmin])
+        .rpc();
+      await program.methods
+        .acceptAdmin()
+        .accountsStrict({ config: configPda, newAdmin: admin.publicKey })
+        .signers([admin])
+        .rpc();
+    });
+
+    it("admin can cancel a pending transfer", async () => {
+      await program.methods
+        .proposeAdmin(newAdmin.publicKey)
+        .accountsStrict({ config: configPda, admin: admin.publicKey })
+        .signers([admin])
+        .rpc();
+
+      await program.methods
+        .cancelAdminTransfer()
+        .accountsStrict({ config: configPda, admin: admin.publicKey })
+        .signers([admin])
+        .rpc();
+
+      const cfg = await program.account.config.fetch(configPda);
+      expect(cfg.pendingAdmin.toBase58()).to.equal(PublicKey.default.toBase58());
+
+      try {
+        await program.methods
+          .acceptAdmin()
+          .accountsStrict({ config: configPda, newAdmin: newAdmin.publicKey })
+          .signers([newAdmin])
+          .rpc();
+        expect.fail("accept must fail after cancel");
+      } catch (e: any) {
+        expect(e.error.errorCode.code).to.equal("NoPendingAdmin");
+      }
+    });
+  });
+
+  it("rejects treasury = zero pubkey on update", async () => {
+    try {
+      await program.methods
+        .updateConfig(null, null, PublicKey.default, null)
+        .accountsStrict({ config: configPda, admin: admin.publicKey })
+        .signers([admin])
+        .rpc();
+      expect.fail("zero treasury must be rejected");
+    } catch (e: any) {
+      expect(e.error.errorCode.code).to.equal("InvalidTreasury");
     }
   });
 });
