@@ -17,8 +17,9 @@ pub mod ghostmarket_escrow {
         ctx: Context<InitializeConfig>,
         fee_bps: u16,
         timeout_seconds: i64,
+        treasury: Option<Pubkey>,
     ) -> Result<()> {
-        instructions::initialize_config::handler(ctx, fee_bps, timeout_seconds)
+        instructions::initialize_config::handler(ctx, fee_bps, timeout_seconds, treasury)
     }
 
     pub fn update_config(
@@ -64,5 +65,9 @@ pub mod ghostmarket_escrow {
 
     pub fn accept_admin(ctx: Context<AcceptAdmin>) -> Result<()> {
         instructions::accept_admin::handler(ctx)
+    }
+
+    pub fn cancel_admin_transfer(ctx: Context<CancelAdminTransfer>) -> Result<()> {
+        instructions::cancel_admin_transfer::handler(ctx)
     }
 }

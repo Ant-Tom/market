@@ -28,6 +28,25 @@ pub struct AdminTransferAccepted {
     pub new_admin: Pubkey,
 }
 
+#[event]
+pub struct AdminTransferCancelled {
+    pub current_admin: Pubkey,
+    pub cancelled_pending_admin: Pubkey,
+}
+
+#[event]
+pub struct ConfigUpdated {
+    pub admin: Pubkey,
+    pub fee_bps: u16,
+    pub timeout_seconds: i64,
+    pub treasury: Pubkey,
+    pub paused: bool,
+    pub fee_bps_changed: bool,
+    pub timeout_changed: bool,
+    pub treasury_changed: bool,
+    pub paused_changed: bool,
+}
+
 #[account]
 #[derive(InitSpace)]
 pub struct Escrow {

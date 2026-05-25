@@ -78,8 +78,11 @@ pub struct ConfirmReceived<'info> {
 pub(crate) fn handler(ctx: Context<ConfirmReceived>) -> Result<()> {
     let escrow = &mut ctx.accounts.escrow;
 
+    // Confirm is only valid after the seller has marked the order as shipped.
+    // Allowing Pending here would let a buyer (or a phisher tricking them)
+    // release funds before the seller takes any verifiable action.
     require!(
-        matches!(escrow.status, EscrowStatus::Pending | EscrowStatus::Shipped),
+        escrow.status == EscrowStatus::Shipped,
         EscrowError::InvalidEscrowState
     );
 

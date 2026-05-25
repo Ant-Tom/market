@@ -1,4 +1,5 @@
 pub mod accept_admin;
+pub mod cancel_admin_transfer;
 pub mod cancel_before_ship;
 pub mod claim_timeout;
 pub mod confirm_received;
@@ -13,6 +14,7 @@ pub mod update_config;
 // instruction file marks its `handler` as `pub(crate)` so the previous
 // "ambiguous glob re-export" warning is gone.
 pub use accept_admin::*;
+pub use cancel_admin_transfer::*;
 pub use cancel_before_ship::*;
 pub use claim_timeout::*;
 pub use confirm_received::*;

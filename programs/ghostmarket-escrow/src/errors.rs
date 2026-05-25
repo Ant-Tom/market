@@ -52,4 +52,10 @@ pub enum EscrowError {
 
     #[msg("Signer does not match pending admin")]
     NotPendingAdmin,
+
+    #[msg("Treasury must not be the default (zero) pubkey")]
+    InvalidTreasury,
+
+    #[msg("Proposed admin is invalid (zero or same as current)")]
+    InvalidPendingAdmin,
 }

@@ -28,6 +28,7 @@ pub(crate) fn handler(
     ctx: Context<InitializeConfig>,
     fee_bps: u16,
     timeout_seconds: i64,
+    treasury: Option<Pubkey>,
 ) -> Result<()> {
     require!(fee_bps <= MAX_FEE_BPS, EscrowError::FeeTooHigh);
     require!(
@@ -35,10 +36,19 @@ pub(crate) fn handler(
         EscrowError::InvalidTimeout
     );
 
+    // Treasury defaults to admin if not explicitly provided. Either way we
+    // reject the all-zero pubkey because nobody can sign for it and any fees
+    // routed there would be permanently lost.
+    let treasury_key = treasury.unwrap_or_else(|| ctx.accounts.admin.key());
+    require!(
+        treasury_key != Pubkey::default(),
+        EscrowError::InvalidTreasury
+    );
+
     let config = &mut ctx.accounts.config;
     config.admin = ctx.accounts.admin.key();
     config.pending_admin = Pubkey::default();
-    config.treasury = ctx.accounts.admin.key();
+    config.treasury = treasury_key;
     config.payment_mint = ctx.accounts.payment_mint.key();
     config.fee_bps = fee_bps;
     config.timeout_seconds = timeout_seconds;
@@ -49,8 +59,9 @@ pub(crate) fn handler(
     config.bump = ctx.bumps.config;
 
     msg!(
-        "GhostMarket initialized | mint: {} | fee: {} bps | timeout: {}s",
+        "GhostMarket initialized | mint: {} | treasury: {} | fee: {} bps | timeout: {}s",
         config.payment_mint,
+        treasury_key,
         fee_bps,
         timeout_seconds
     );

@@ -18,7 +18,18 @@ pub struct ProposeAdmin<'info> {
 }
 
 pub(crate) fn handler(ctx: Context<ProposeAdmin>, new_admin: Pubkey) -> Result<()> {
-    // Pubkey::default() means "cancel the pending transfer".
+    // Pubkey::default() is unsignable. Use cancel_admin_transfer to undo.
+    require!(
+        new_admin != Pubkey::default(),
+        EscrowError::InvalidPendingAdmin
+    );
+    // Disallow proposing the same admin (a no-op that would only emit a
+    // misleading event).
+    require!(
+        new_admin != ctx.accounts.admin.key(),
+        EscrowError::InvalidPendingAdmin
+    );
+
     let config = &mut ctx.accounts.config;
     config.pending_admin = new_admin;
 
