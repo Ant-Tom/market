@@ -3,10 +3,10 @@ resolution = true
 skip-lint = false
 
 [programs.localnet]
-ghostmarket_escrow = "GHoSTMKtEscRoW1111111111111111111111111111111"
+ghostmarket_escrow = "A6oRnMaPxVYuhmdH6nb85NwSpUm5uqBPWTpamrCArZHk"
 
 [programs.devnet]
-ghostmarket_escrow = "GHoSTMKtEscRoW1111111111111111111111111111111"
+ghostmarket_escrow = "A6oRnMaPxVYuhmdH6nb85NwSpUm5uqBPWTpamrCArZHk"
 
 [registry]
 url = "https://api.apr.dev"
@@ -20,6 +20,9 @@ test = "yarn run ts-mocha -p ./tsconfig.json -t 1000000 tests/**/*.ts"
 
 [test.validator]
 url = "https://api.devnet.solana.com"
+bind_address = "127.0.0.1"
+gossip_port = 18001
+dynamic_port_range = "18002-18050"
 
 [[test.validator.clone]]
 address = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"

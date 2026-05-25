@@ -10,3 +10,6 @@ test-ledger
 *.log
 .cargo-home/
 cargohome/
+.pnp.cjs
+.pnp.loader.mjs
+yarn.lock

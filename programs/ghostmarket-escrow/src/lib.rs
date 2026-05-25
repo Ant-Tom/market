@@ -7,7 +7,7 @@ pub mod instructions;
 
 use instructions::*;
 
-declare_id!("GHoSTMKtEscRoW1111111111111111111111111111111");
+declare_id!("A6oRnMaPxVYuhmdH6nb85NwSpUm5uqBPWTpamrCArZHk");
 
 #[program]
 pub mod ghostmarket_escrow {
