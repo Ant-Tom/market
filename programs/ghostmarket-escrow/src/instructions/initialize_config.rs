@@ -3,6 +3,7 @@ use anchor_spl::token::Mint;
 
 use crate::constants::*;
 use crate::errors::EscrowError;
+use crate::program::GhostmarketEscrow;
 use crate::state::*;
 
 #[derive(Accounts)]
@@ -20,6 +21,14 @@ pub struct InitializeConfig<'info> {
 
     #[account(mut)]
     pub admin: Signer<'info>,
+
+    // Инициализировать конфиг может только upgrade authority программы —
+    // защита от фронтрана initialize_config сразу после деплоя.
+    #[account(constraint = program.programdata_address()? == Some(program_data.key()) @ EscrowError::NotAdmin)]
+    pub program: Program<'info, GhostmarketEscrow>,
+
+    #[account(constraint = program_data.upgrade_authority_address == Some(admin.key()) @ EscrowError::NotAdmin)]
+    pub program_data: Account<'info, ProgramData>,
 
     pub system_program: Program<'info, System>,
 }

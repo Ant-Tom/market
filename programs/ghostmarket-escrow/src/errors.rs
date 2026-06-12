@@ -32,8 +32,14 @@ pub enum EscrowError {
     #[msg("Escrow has already been cancelled or completed")]
     EscrowFinalized,
 
-    #[msg("Cannot cancel: seller has already shipped")]
+    #[msg("Seller has already shipped")]
     AlreadyShipped,
+
+    #[msg("Shipping window has expired")]
+    ShippingWindowExpired,
+
+    #[msg("Dispute window has expired")]
+    DisputeWindowExpired,
 
     #[msg("Math overflow")]
     MathOverflow,

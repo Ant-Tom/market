@@ -2,28 +2,57 @@
 
 Decentralized P2P marketplace escrow on Solana. Anchor program for safe USDC trades between strangers.
 
+Program ID: `Gi8mcXHczfJYM1vKVSxtey5b4A7qZoYGhBKjvVHCNYUp`
+
 ## Что делает контракт
 
 ```
-buyer ── pays USDC ──► [escrow vault PDA] ◄── PDA authority
-                              │
-                              ├─ buyer confirms ─► seller gets USDC, treasury gets fee
-                              ├─ 14d timeout    ─► buyer gets full refund
-                              └─ both agree     ─► cancel before ship, full refund
+buyer ── pays USDC + fee ──► [escrow vault PDA] ◄── PDA authority
+                                    │
+        Pending ────────────────────┤
+        ├─ buyer cancels          ─► full refund (Cancelled)
+        ├─ timeout, не отгружено  ─► buyer claims full refund (Refunded)
+        └─ seller ships           ─► Shipped, окно подтверждения = timeout_seconds
+                                    │
+        Shipped ────────────────────┤
+        ├─ buyer confirms         ─► seller paid, fee → treasury (Completed)
+        ├─ окно истекло           ─► seller claims payment (Completed)
+        └─ buyer opens dispute    ─► Disputed (в пределах окна)
+                                    │
+        Disputed ───────────────────┤
+        └─ admin-арбитр решает    ─► refund buyer ИЛИ release seller
 ```
 
-- Деньги покупателя замораживаются в `vault` — token account, authority которого сам PDA эскроу.
-- Никто кроме программы не может тронуть vault. Даже админ.
-- 4 финальных состояния: `Completed`, `Refunded` (timeout), `Cancelled`, и одно промежуточное `Shipped`.
+- Деньги покупателя (сумма + комиссия) замораживаются в `vault` — token account, authority которого сам PDA эскроу. Никто кроме программы не может тронуть vault.
+- После отгрузки `timeout_at` сбрасывается: у покупателя есть полное окно `timeout_seconds`, чтобы подтвердить получение или открыть спор. Если он молчит — продавец забирает оплату сам (`claim_shipped`). Покупатель **не может** вернуть деньги по таймауту после отгрузки — это закрывает кражу «получил товар и дождался refund-а».
+- Продавец **не может** отметить отгрузку после дедлайна — это закрывает фронтран возврата покупателя.
+- Спорные случаи (фейковый трек, товар не дошёл) решает админ-арбитр через `resolve_dispute`. Открытый спор блокирует выплату продавцу.
+- `initialize_config` может вызвать только upgrade authority программы — конфиг нельзя «угнать» фронтраном после деплоя.
+
+## Инструкции
+
+| Инструкция | Кто подписывает | Условия | Результат |
+|---|---|---|---|
+| `initialize_config` | upgrade authority | один раз | Config PDA: admin, treasury, mint, fee, timeout |
+| `update_config` | admin | — | fee / timeout / treasury / paused |
+| `create_escrow` | buyer | not paused, amount > 0, buyer ≠ seller | vault пополнен на amount + fee |
+| `cancel_before_ship` | buyer | status = Pending | полный возврат, аккаунты закрыты |
+| `claim_timeout` | buyer | Pending, now ≥ timeout_at | полный возврат (продавец не отгрузил) |
+| `mark_shipped` | seller | Pending, now < timeout_at | Shipped, timeout_at = now + timeout_seconds |
+| `confirm_received` | buyer | Pending или Shipped | seller paid, fee → treasury |
+| `claim_shipped` | seller | Shipped, now ≥ timeout_at | seller paid, fee → treasury |
+| `open_dispute` | buyer | Shipped, now < timeout_at | Disputed, claim_shipped заблокирован |
+| `resolve_dispute` | admin | Disputed | refund_buyer=true → всё покупателю; false → оплата продавцу, fee → treasury |
+
+Рента закрытых escrow/vault аккаунтов всегда возвращается покупателю (он платил за их создание).
 
 ## Структура
 
 ```
-ghostmarket-escrow/
+market/
 ├── Anchor.toml
 ├── Cargo.toml
 ├── package.json
-├── tsconfig.json
 ├── programs/ghostmarket-escrow/
 │   ├── Cargo.toml
 │   └── src/
@@ -33,99 +62,81 @@ ghostmarket-escrow/
 │       ├── state.rs                # Config, Escrow, EscrowStatus, events
 │       └── instructions/
 │           ├── mod.rs
-│           ├── initialize_config.rs
+│           ├── initialize_config.rs  # только upgrade authority
 │           ├── update_config.rs
-│           ├── create_escrow.rs    # buyer pays, vault создаётся
-│           ├── mark_shipped.rs     # seller фиксирует tracking_hash
-│           ├── confirm_received.rs # buyer ОК → seller paid + fee → treasury
-│           ├── claim_timeout.rs    # после timeout → buyer refund
-│           └── cancel_before_ship.rs # buyer/seller отмена до отправки
+│           ├── create_escrow.rs      # buyer pays, vault создаётся
+│           ├── mark_shipped.rs       # seller фиксирует tracking_hash, сдвигает окно
+│           ├── confirm_received.rs   # buyer ОК → seller paid + fee → treasury
+│           ├── claim_shipped.rs      # auto-release продавцу после окна
+│           ├── claim_timeout.rs      # refund, если seller не отгрузил
+│           ├── cancel_before_ship.rs # buyer отменяет до отправки
+│           ├── open_dispute.rs       # buyer открывает спор в окне
+│           └── resolve_dispute.rs    # admin-арбитр закрывает спор
+├── app/                            # React-фронт (Vite), IDL в app/src/idl/
 └── tests/
-    └── ghostmarket-escrow.ts       # 8 тестов: happy path + все ошибки
+    └── ghostmarket-escrow.ts       # 13 интеграционных тестов
 ```
 
 ## Установка и сборка
 
 ### Зависимости
 
-- **Rust 1.79+** (более старые не подойдут — современная Solana-зависимость `cmov 0.5.3` требует фичу `edition2024`, стабилизированную только в 1.79). Лучший способ — `rustup` (`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`); системный `apt install rustc` обычно слишком старый.
-- Solana CLI 1.18+ (`sh -c "$(curl -sSfL https://release.solana.com/v1.18.20/install)"`)
+- **Rust 1.79+** (`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`)
+- Solana CLI / Agave (`sh -c "$(curl -sSfL https://release.solana.com/stable/install)"`)
 - Anchor 0.30.1 (`cargo install --git https://github.com/coral-xyz/anchor avm --locked && avm install 0.30.1 && avm use 0.30.1`)
 - Node.js 18+ и yarn
 
 ### Локальная сборка и тесты
 
 ```bash
-cd ghostmarket-escrow
 yarn install
-
-solana-keygen new -o ~/.config/solana/id.json
-
 anchor build
-
-anchor keys sync
-
-anchor test
+anchor test --provider.cluster localnet
 ```
 
-`anchor test` поднимает локальный валидатор, деплоит программу, прогоняет 8 тестов:
+`anchor test` поднимает локальный валидатор и прогоняет 13 тестов: happy path, все проверки доступа (не-seller / не-buyer / не-admin), отмена и возвраты, защита от refund-а после отгрузки, ранний `claim_shipped`, оба исхода спора, pause.
 
-1. `initializes config` — создание Config PDA с feeBps=800, timeout=14d
-2. `happy path` — полный цикл: pay → ship → confirm → seller получил, treasury получил комиссию
-3. `rejects self-purchase` — buyer == seller отклоняется
-4. `rejects mark_shipped from non-seller` — атакующий не может отметить отправку
-5. `rejects confirm_received from non-buyer` — атакующий не может подтвердить получение
-6. `buyer can cancel before ship` — отмена до отправки → полный возврат
-7. `cannot cancel after seller ships` — после shipped отмена невозможна
-8. `admin can pause/unpause` + `non-admin cannot update config`
+Нюансы тестового окружения (уже настроены в `Anchor.toml`):
+
+- `[[test.genesis]] upgradeable = true` — обязательно: `initialize_config` проверяет upgrade authority, а по умолчанию genesis грузит программу non-upgradeable.
+- `bind_address = "127.0.0.1"` — Agave 3.x падает на дефолтном `0.0.0.0`.
 
 ### Деплой на devnet
 
 ```bash
 solana config set --url devnet
-solana airdrop 2
+solana balance   # нужно ~4 SOL за ренту бинаря (~525 KB)
 
 anchor build
 anchor deploy --provider.cluster devnet
-
-# инициализация (один раз)
-# нужен mint USDC на devnet: EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v
-ts-node migrations/initialize.ts
 ```
+
+После деплоя — однократная инициализация **с того же кошелька** (он upgrade authority): `initialize_config(fee_bps, timeout_seconds)` с нужным SPL mint (USDC devnet: `EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v`), затем при необходимости `update_config` для выноса treasury на отдельный ключ.
 
 ## Параметры по умолчанию
 
 | Параметр | Значение | Где менять |
 |---|---|---|
 | Комиссия | 800 bps = 8% | `update_config(fee_bps=...)` |
-| Timeout | 14 дней | `update_config(timeout_seconds=...)` |
+| Timeout / окно подтверждения | 14 дней | `update_config(timeout_seconds=...)` |
 | Max fee | 1500 bps = 15% | константа в `constants.rs` |
 | Min/max timeout | 1d / 60d | константа в `constants.rs` |
 | Token | USDC (или любой SPL mint) | `initialize_config` |
+
+## Модель безопасности
+
+- **Покупатель защищён**: до отгрузки может отменить или вернуть всё по таймауту; после отгрузки имеет полное окно на подтверждение или спор.
+- **Продавец защищён**: после отгрузки покупатель не может забрать refund по таймауту; если покупатель молчит — авто-release через `claim_shipped`.
+- **Споры**: единственный, кто может перенаправить заблокированные средства, — админ, и только для эскроу в статусе `Disputed` (т.е. по явному запросу покупателя). Средства не-спорных эскроу админу недоступны; `pause` блокирует только создание новых.
+- `tracking_hash` = `sha256(track_number)`: реальный трек хранится off-chain и служит доказательством при споре.
+- Один `payment_mint` на весь маркетплейс (хранится в Config). Мульти-токен — в v2.
+- В `resolve_dispute` ATA покупателя и казны должны существовать заранее (без `init_if_needed` из-за лимита стека BPF): создавайте их идемпотентно на стороне админки.
 
 ## Что дальше
 
 - [ ] Индексер на Helius webhooks → Postgres → GraphQL
 - [ ] TS SDK (`@ghostmarket/sdk`) с хелперами для фронта
-- [ ] Подключить готовый React-фронт к реальной программе
+- [ ] Подключить React-фронт (`app/`) к реальной программе
 - [ ] IPFS-загрузка через web3.storage
-- [ ] Споры (Phase 2): бондированные арбитры
+- [ ] Бондированные/децентрализованные арбитры вместо одного админа (Phase 2)
 - [ ] $GHOST токен и стейкинг (Phase 2)
-
-## Безопасность — известные ограничения v1
-
-- Нет механизма споров: только timeout или согласие сторон. Это by design — споры идут в v2.
-- Админ может приостановить новые эскроу (`pause`), но не может тронуть уже залоченные средства.
-- `tracking_hash` — это `sha256(track_number)`, реальный трек хранится off-chain и шарится через чат.
-- Контракт хранит `payment_mint` в Config — все эскроу идут через один токен (USDC). Мульти-токен — в v2.
-- `cancel_before_ship` требует две подписи (signer + buyer_signer_payer): если seller инициирует cancel, buyer должен тоже подписать. Это защищает от ситуации когда seller форсит отмену без согласия buyer-а. Если buyer инициирует — он подписывает оба раза одним keypair.
-
-## Что я НЕ проверил перед коммитом — будь готов
-
-Код был ревью-нут построчно, но **полная сборка не запущена** в моём окружении (Rust 1.75, нужен 1.79+). На Mac mini первая `anchor build` может найти:
-
-- опечатки в типах после правок,
-- расхождения между API anchor-spl 0.30.1 которое я помню и реальностью,
-- minor warnings которые надо подавить.
-
-Если что-то не сходится — пришли вывод `anchor build`, поправим.

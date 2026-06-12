@@ -7,7 +7,7 @@ pub mod instructions;
 
 use instructions::*;
 
-declare_id!("GHoSTMKtEscRoW1111111111111111111111111111111");
+declare_id!("Gi8mcXHczfJYM1vKVSxtey5b4A7qZoYGhBKjvVHCNYUp");
 
 #[program]
 pub mod ghostmarket_escrow {
@@ -54,7 +54,19 @@ pub mod ghostmarket_escrow {
         instructions::claim_timeout::handler(ctx)
     }
 
+    pub fn claim_shipped(ctx: Context<ClaimShipped>) -> Result<()> {
+        instructions::claim_shipped::handler(ctx)
+    }
+
     pub fn cancel_before_ship(ctx: Context<CancelBeforeShip>) -> Result<()> {
         instructions::cancel_before_ship::handler(ctx)
+    }
+
+    pub fn open_dispute(ctx: Context<OpenDispute>) -> Result<()> {
+        instructions::open_dispute::handler(ctx)
+    }
+
+    pub fn resolve_dispute(ctx: Context<ResolveDispute>, refund_buyer: bool) -> Result<()> {
+        instructions::resolve_dispute::handler(ctx, refund_buyer)
     }
 }

@@ -62,8 +62,8 @@ pub fn handler(ctx: Context<ClaimTimeout>) -> Result<()> {
     let escrow = &mut ctx.accounts.escrow;
 
     require!(
-        !escrow.status.is_final(),
-        EscrowError::EscrowFinalized
+        escrow.status == EscrowStatus::Pending,
+        EscrowError::AlreadyShipped
     );
 
     let now = Clock::get()?.unix_timestamp;
