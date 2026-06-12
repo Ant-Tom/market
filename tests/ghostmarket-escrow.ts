@@ -13,6 +13,7 @@ import {
   createAssociatedTokenAccount,
   mintTo,
   getAssociatedTokenAddress,
+  getOrCreateAssociatedTokenAccount,
   getAccount,
 } from "@solana/spl-token";
 import { GhostmarketEscrow } from "../target/types/ghostmarket_escrow";
@@ -77,7 +78,9 @@ describe("ghostmarket-escrow", () => {
     createHash("sha256").update(s).digest();
 
   before(async () => {
-    admin = Keypair.generate();
+    // initialize_config доступен только upgrade authority программы,
+    // поэтому админом выступает кошелёк провайдера (деплоер).
+    admin = (provider.wallet as anchor.Wallet).payer;
     treasury = Keypair.generate();
     await fundSol(admin, 20);
     await fundSol(treasury, 1);
@@ -94,12 +97,22 @@ describe("ghostmarket-escrow", () => {
   });
 
   it("initializes config", async () => {
+    const BPF_LOADER_UPGRADEABLE = new PublicKey(
+      "BPFLoaderUpgradeab1e11111111111111111111111"
+    );
+    const [programData] = PublicKey.findProgramAddressSync(
+      [program.programId.toBuffer()],
+      BPF_LOADER_UPGRADEABLE
+    );
+
     await program.methods
       .initializeConfig(FEE_BPS, new BN(TIMEOUT_SECONDS))
       .accountsStrict({
         config: configPda,
         paymentMint: usdcMint,
         admin: admin.publicKey,
+        program: program.programId,
+        programData,
         systemProgram: SystemProgram.programId,
       })
       .signers([admin])
@@ -156,7 +169,7 @@ describe("ghostmarket-escrow", () => {
     const trackingHash = createHash("sha256").update("CDEK1234567890").digest();
     await program.methods
       .markShipped([...trackingHash])
-      .accountsStrict({ escrow, seller: seller.kp.publicKey })
+      .accountsStrict({ config: configPda, escrow, seller: seller.kp.publicKey })
       .signers([seller.kp])
       .rpc();
 
@@ -253,7 +266,7 @@ describe("ghostmarket-escrow", () => {
     try {
       await program.methods
         .markShipped([...listingHash("fake-track")])
-        .accountsStrict({ escrow, seller: attacker.kp.publicKey })
+        .accountsStrict({ config: configPda, escrow, seller: attacker.kp.publicKey })
         .signers([attacker.kp])
         .rpc();
       expect.fail("attacker should not mark shipped");
@@ -354,8 +367,6 @@ describe("ghostmarket-escrow", () => {
         paymentMint: usdcMint,
         buyerTokenAccount: buyer.ata,
         buyer: buyer.kp.publicKey,
-        buyerSignerPayer: buyer.kp.publicKey,
-        signer: buyer.kp.publicKey,
         tokenProgram: TOKEN_PROGRAM_ID,
         associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
         systemProgram: SystemProgram.programId,
@@ -397,7 +408,7 @@ describe("ghostmarket-escrow", () => {
 
     await program.methods
       .markShipped([...listingHash("track-shipped")])
-      .accountsStrict({ escrow, seller: seller.kp.publicKey })
+      .accountsStrict({ config: configPda, escrow, seller: seller.kp.publicKey })
       .signers([seller.kp])
       .rpc();
 
@@ -411,8 +422,6 @@ describe("ghostmarket-escrow", () => {
           paymentMint: usdcMint,
           buyerTokenAccount: buyer.ata,
           buyer: buyer.kp.publicKey,
-          buyerSignerPayer: buyer.kp.publicKey,
-          signer: buyer.kp.publicKey,
           tokenProgram: TOKEN_PROGRAM_ID,
           associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
           systemProgram: SystemProgram.programId,
@@ -423,6 +432,330 @@ describe("ghostmarket-escrow", () => {
     } catch (e: any) {
       expect(e.error.errorCode.code).to.equal("AlreadyShipped");
     }
+  });
+
+  it("buyer cannot claim timeout refund after seller ships", async () => {
+    const buyer = await mkUser(usdcMint, 1_000_000_000);
+    const seller = await mkUser(usdcMint);
+    const listingId = listingHash("timeout-after-ship-test");
+
+    const escrow = escrowPda(buyer.kp.publicKey, seller.kp.publicKey, listingId);
+    const vault = vaultPda(escrow);
+
+    await program.methods
+      .createEscrow([...listingId], new BN(70_000_000))
+      .accountsStrict({
+        config: configPda,
+        escrow,
+        vault,
+        paymentMint: usdcMint,
+        buyerTokenAccount: buyer.ata,
+        buyer: buyer.kp.publicKey,
+        seller: seller.kp.publicKey,
+        tokenProgram: TOKEN_PROGRAM_ID,
+        associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      })
+      .signers([buyer.kp])
+      .rpc();
+
+    await program.methods
+      .markShipped([...listingHash("track-1")])
+      .accountsStrict({ config: configPda, escrow, seller: seller.kp.publicKey })
+      .signers([seller.kp])
+      .rpc();
+
+    try {
+      await program.methods
+        .claimTimeout()
+        .accountsStrict({
+          config: configPda,
+          escrow,
+          vault,
+          paymentMint: usdcMint,
+          buyerTokenAccount: buyer.ata,
+          buyer: buyer.kp.publicKey,
+          tokenProgram: TOKEN_PROGRAM_ID,
+          associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+          systemProgram: SystemProgram.programId,
+        })
+        .signers([buyer.kp])
+        .rpc();
+      expect.fail("buyer must not refund after ship");
+    } catch (e: any) {
+      expect(e.error.errorCode.code).to.equal("AlreadyShipped");
+    }
+  });
+
+  it("seller cannot claim payment before confirmation window expires", async () => {
+    const buyer = await mkUser(usdcMint, 1_000_000_000);
+    const seller = await mkUser(usdcMint);
+    const listingId = listingHash("claim-shipped-early-test");
+
+    const escrow = escrowPda(buyer.kp.publicKey, seller.kp.publicKey, listingId);
+    const vault = vaultPda(escrow);
+
+    await program.methods
+      .createEscrow([...listingId], new BN(40_000_000))
+      .accountsStrict({
+        config: configPda,
+        escrow,
+        vault,
+        paymentMint: usdcMint,
+        buyerTokenAccount: buyer.ata,
+        buyer: buyer.kp.publicKey,
+        seller: seller.kp.publicKey,
+        tokenProgram: TOKEN_PROGRAM_ID,
+        associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      })
+      .signers([buyer.kp])
+      .rpc();
+
+    await program.methods
+      .markShipped([...listingHash("track-2")])
+      .accountsStrict({ config: configPda, escrow, seller: seller.kp.publicKey })
+      .signers([seller.kp])
+      .rpc();
+
+    const treasuryAta = await getAssociatedTokenAddress(usdcMint, treasury.publicKey);
+
+    try {
+      await program.methods
+        .claimShipped()
+        .accountsStrict({
+          config: configPda,
+          escrow,
+          vault,
+          paymentMint: usdcMint,
+          sellerTokenAccount: seller.ata,
+          treasuryTokenAccount: treasuryAta,
+          treasuryPubkey: treasury.publicKey,
+          buyer: buyer.kp.publicKey,
+          seller: seller.kp.publicKey,
+          tokenProgram: TOKEN_PROGRAM_ID,
+          associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+          systemProgram: SystemProgram.programId,
+        })
+        .signers([seller.kp])
+        .rpc();
+      expect.fail("seller must wait for confirmation window");
+    } catch (e: any) {
+      expect(e.error.errorCode.code).to.equal("TimeoutNotReached");
+    }
+  });
+
+  it("dispute: buyer opens, claim_shipped blocked, admin refunds buyer", async () => {
+    const buyer = await mkUser(usdcMint, 1_000_000_000);
+    const seller = await mkUser(usdcMint);
+    const listingId = listingHash("dispute-refund-test");
+    const amount = new BN(90_000_000);
+    const fee = (amount.toNumber() * FEE_BPS) / 10_000;
+
+    const escrow = escrowPda(buyer.kp.publicKey, seller.kp.publicKey, listingId);
+    const vault = vaultPda(escrow);
+
+    await program.methods
+      .createEscrow([...listingId], amount)
+      .accountsStrict({
+        config: configPda,
+        escrow,
+        vault,
+        paymentMint: usdcMint,
+        buyerTokenAccount: buyer.ata,
+        buyer: buyer.kp.publicKey,
+        seller: seller.kp.publicKey,
+        tokenProgram: TOKEN_PROGRAM_ID,
+        associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      })
+      .signers([buyer.kp])
+      .rpc();
+
+    await program.methods
+      .markShipped([...listingHash("track-dispute-1")])
+      .accountsStrict({ config: configPda, escrow, seller: seller.kp.publicKey })
+      .signers([seller.kp])
+      .rpc();
+
+    await program.methods
+      .openDispute()
+      .accountsStrict({ escrow, buyer: buyer.kp.publicKey })
+      .signers([buyer.kp])
+      .rpc();
+
+    const e = await program.account.escrow.fetch(escrow);
+    expect(JSON.stringify(e.status)).to.equal('{"disputed":{}}');
+
+    const treasuryAta = (
+      await getOrCreateAssociatedTokenAccount(
+        connection,
+        admin,
+        usdcMint,
+        treasury.publicKey
+      )
+    ).address;
+
+    // Пока спор открыт, продавец не может забрать оплату
+    try {
+      await program.methods
+        .claimShipped()
+        .accountsStrict({
+          config: configPda,
+          escrow,
+          vault,
+          paymentMint: usdcMint,
+          sellerTokenAccount: seller.ata,
+          treasuryTokenAccount: treasuryAta,
+          treasuryPubkey: treasury.publicKey,
+          buyer: buyer.kp.publicKey,
+          seller: seller.kp.publicKey,
+          tokenProgram: TOKEN_PROGRAM_ID,
+          associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+          systemProgram: SystemProgram.programId,
+        })
+        .signers([seller.kp])
+        .rpc();
+      expect.fail("claim_shipped must be blocked by dispute");
+    } catch (e: any) {
+      expect(e.error.errorCode.code).to.equal("InvalidEscrowState");
+    }
+
+    const before = Number((await getAccount(connection, buyer.ata)).amount);
+
+    await program.methods
+      .resolveDispute(true)
+      .accountsStrict({
+        config: configPda,
+        escrow,
+        vault,
+        paymentMint: usdcMint,
+        buyerTokenAccount: buyer.ata,
+        sellerTokenAccount: seller.ata,
+        sellerPubkey: seller.kp.publicKey,
+        treasuryTokenAccount: treasuryAta,
+        treasuryPubkey: treasury.publicKey,
+        buyer: buyer.kp.publicKey,
+        admin: admin.publicKey,
+        tokenProgram: TOKEN_PROGRAM_ID,
+        associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      })
+      .signers([admin])
+      .rpc();
+
+    const after = Number((await getAccount(connection, buyer.ata)).amount);
+    expect(after - before).to.equal(amount.toNumber() + fee);
+
+    const escrowAcc = await connection.getAccountInfo(escrow);
+    expect(escrowAcc).to.be.null;
+  });
+
+  it("dispute: admin resolves in favor of seller", async () => {
+    const buyer = await mkUser(usdcMint, 1_000_000_000);
+    const seller = await mkUser(usdcMint);
+    const listingId = listingHash("dispute-release-test");
+    const amount = new BN(30_000_000);
+    const fee = (amount.toNumber() * FEE_BPS) / 10_000;
+
+    const escrow = escrowPda(buyer.kp.publicKey, seller.kp.publicKey, listingId);
+    const vault = vaultPda(escrow);
+
+    await program.methods
+      .createEscrow([...listingId], amount)
+      .accountsStrict({
+        config: configPda,
+        escrow,
+        vault,
+        paymentMint: usdcMint,
+        buyerTokenAccount: buyer.ata,
+        buyer: buyer.kp.publicKey,
+        seller: seller.kp.publicKey,
+        tokenProgram: TOKEN_PROGRAM_ID,
+        associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      })
+      .signers([buyer.kp])
+      .rpc();
+
+    await program.methods
+      .markShipped([...listingHash("track-dispute-2")])
+      .accountsStrict({ config: configPda, escrow, seller: seller.kp.publicKey })
+      .signers([seller.kp])
+      .rpc();
+
+    await program.methods
+      .openDispute()
+      .accountsStrict({ escrow, buyer: buyer.kp.publicKey })
+      .signers([buyer.kp])
+      .rpc();
+
+    const treasuryAta = (
+      await getOrCreateAssociatedTokenAccount(
+        connection,
+        admin,
+        usdcMint,
+        treasury.publicKey
+      )
+    ).address;
+    const treasuryBefore = Number((await getAccount(connection, treasuryAta)).amount);
+
+    // Не-админ не может выступать арбитром
+    try {
+      await program.methods
+        .resolveDispute(false)
+        .accountsStrict({
+          config: configPda,
+          escrow,
+          vault,
+          paymentMint: usdcMint,
+          buyerTokenAccount: buyer.ata,
+          sellerTokenAccount: seller.ata,
+          sellerPubkey: seller.kp.publicKey,
+          treasuryTokenAccount: treasuryAta,
+          treasuryPubkey: treasury.publicKey,
+          buyer: buyer.kp.publicKey,
+          admin: seller.kp.publicKey,
+          tokenProgram: TOKEN_PROGRAM_ID,
+          associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+          systemProgram: SystemProgram.programId,
+        })
+        .signers([seller.kp])
+        .rpc();
+      expect.fail("non-admin must not resolve disputes");
+    } catch (e: any) {
+      expect(["NotAdmin", "ConstraintHasOne"]).to.include(e.error.errorCode.code);
+    }
+
+    await program.methods
+      .resolveDispute(false)
+      .accountsStrict({
+        config: configPda,
+        escrow,
+        vault,
+        paymentMint: usdcMint,
+        buyerTokenAccount: buyer.ata,
+        sellerTokenAccount: seller.ata,
+        sellerPubkey: seller.kp.publicKey,
+        treasuryTokenAccount: treasuryAta,
+        treasuryPubkey: treasury.publicKey,
+        buyer: buyer.kp.publicKey,
+        admin: admin.publicKey,
+        tokenProgram: TOKEN_PROGRAM_ID,
+        associatedTokenProgram: ASSOCIATED_TOKEN_PROGRAM_ID,
+        systemProgram: SystemProgram.programId,
+      })
+      .signers([admin])
+      .rpc();
+
+    const sellerBal = Number((await getAccount(connection, seller.ata)).amount);
+    expect(sellerBal).to.equal(amount.toNumber());
+
+    const treasuryAfter = Number((await getAccount(connection, treasuryAta)).amount);
+    expect(treasuryAfter - treasuryBefore).to.equal(fee);
+
+    const escrowAcc = await connection.getAccountInfo(escrow);
+    expect(escrowAcc).to.be.null;
   });
 
   it("admin can pause and unpause", async () => {

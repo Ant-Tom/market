@@ -41,6 +41,8 @@ pub enum EscrowStatus {
     Completed,
     Refunded,
     Cancelled,
+    // Новые варианты только в конец — иначе сломается layout уже созданных аккаунтов.
+    Disputed,
 }
 
 impl EscrowStatus {
@@ -89,4 +91,13 @@ pub enum RefundReason {
     Timeout,
     SellerCancel,
     BuyerCancelBeforeShip,
+    DisputeResolved,
+}
+
+#[event]
+pub struct DisputeOpened {
+    pub escrow: Pubkey,
+    pub buyer: Pubkey,
+    pub seller: Pubkey,
+    pub opened_at: i64,
 }

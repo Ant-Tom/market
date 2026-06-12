@@ -15,7 +15,7 @@ pub struct ConfirmReceived<'info> {
         seeds = [CONFIG_SEED],
         bump = config.bump,
     )]
-    pub config: Account<'info, Config>,
+    pub config: Box<Account<'info, Config>>,
 
     #[account(
         mut,
@@ -29,19 +29,19 @@ pub struct ConfirmReceived<'info> {
         has_one = buyer @ EscrowError::NotBuyer,
         close = buyer,
     )]
-    pub escrow: Account<'info, Escrow>,
+    pub escrow: Box<Account<'info, Escrow>>,
 
     #[account(
         mut,
         seeds = [VAULT_SEED, escrow.key().as_ref()],
         bump = escrow.vault_bump,
     )]
-    pub vault: Account<'info, TokenAccount>,
+    pub vault: Box<Account<'info, TokenAccount>>,
 
     #[account(
         address = config.payment_mint @ EscrowError::InvalidMint
     )]
-    pub payment_mint: Account<'info, Mint>,
+    pub payment_mint: Box<Account<'info, Mint>>,
 
     #[account(
         init_if_needed,
@@ -49,7 +49,7 @@ pub struct ConfirmReceived<'info> {
         associated_token::mint = payment_mint,
         associated_token::authority = seller_pubkey,
     )]
-    pub seller_token_account: Account<'info, TokenAccount>,
+    pub seller_token_account: Box<Account<'info, TokenAccount>>,
 
     /// CHECK: верифицируется через escrow.seller
     #[account(address = escrow.seller)]
@@ -61,7 +61,7 @@ pub struct ConfirmReceived<'info> {
         associated_token::mint = payment_mint,
         associated_token::authority = treasury_pubkey,
     )]
-    pub treasury_token_account: Account<'info, TokenAccount>,
+    pub treasury_token_account: Box<Account<'info, TokenAccount>>,
 
     /// CHECK: верифицируется через config.treasury
     #[account(address = config.treasury)]

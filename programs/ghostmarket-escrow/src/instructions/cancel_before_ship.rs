@@ -14,7 +14,7 @@ pub struct CancelBeforeShip<'info> {
         seeds = [CONFIG_SEED],
         bump = config.bump,
     )]
-    pub config: Account<'info, Config>,
+    pub config: Box<Account<'info, Config>>,
 
     #[account(
         mut,
@@ -25,51 +25,33 @@ pub struct CancelBeforeShip<'info> {
             &escrow.listing_id,
         ],
         bump = escrow.bump,
+        has_one = buyer @ EscrowError::NotBuyer,
         close = buyer,
     )]
-    pub escrow: Account<'info, Escrow>,
+    pub escrow: Box<Account<'info, Escrow>>,
 
     #[account(
         mut,
         seeds = [VAULT_SEED, escrow.key().as_ref()],
         bump = escrow.vault_bump,
     )]
-    pub vault: Account<'info, TokenAccount>,
+    pub vault: Box<Account<'info, TokenAccount>>,
 
     #[account(
         address = config.payment_mint @ EscrowError::InvalidMint
     )]
-    pub payment_mint: Account<'info, Mint>,
+    pub payment_mint: Box<Account<'info, Mint>>,
 
     #[account(
         init_if_needed,
-        payer = buyer_signer_payer,
+        payer = buyer,
         associated_token::mint = payment_mint,
         associated_token::authority = buyer,
     )]
-    pub buyer_token_account: Account<'info, TokenAccount>,
+    pub buyer_token_account: Box<Account<'info, TokenAccount>>,
 
-    /// CHECK: верифицируется через escrow.buyer; mut нужен для close = buyer
-    #[account(mut, address = escrow.buyer)]
-    pub buyer: UncheckedAccount<'info>,
-
-    /// CHECK: либо buyer, либо seller; платит за ATA если её нет.
-    /// Если signer == buyer, должен совпадать с buyer аккаунтом.
-    #[account(
-        mut,
-        constraint = (
-            buyer_signer_payer.key() == escrow.buyer
-        ) @ EscrowError::InvalidEscrowState
-    )]
-    pub buyer_signer_payer: Signer<'info>,
-
-    #[account(
-        mut,
-        constraint = (
-            signer.key() == escrow.buyer || signer.key() == escrow.seller
-        ) @ EscrowError::InvalidEscrowState
-    )]
-    pub signer: Signer<'info>,
+    #[account(mut)]
+    pub buyer: Signer<'info>,
 
     pub token_program: Program<'info, Token>,
     pub associated_token_program: Program<'info, AssociatedToken>,
@@ -91,7 +73,6 @@ pub fn handler(ctx: Context<CancelBeforeShip>) -> Result<()> {
 
     let decimals = ctx.accounts.payment_mint.decimals;
     let escrow_key = escrow.key();
-    let signer_key = ctx.accounts.signer.key();
 
     let signer_seeds: &[&[&[u8]]] = &[&[
         ESCROW_SEED,
@@ -130,19 +111,13 @@ pub fn handler(ctx: Context<CancelBeforeShip>) -> Result<()> {
     escrow.status = EscrowStatus::Cancelled;
     escrow.finalized_at = now;
 
-    let reason = if signer_key == escrow.buyer {
-        RefundReason::BuyerCancelBeforeShip
-    } else {
-        RefundReason::SellerCancel
-    };
-
     emit!(EscrowRefunded {
         escrow: escrow_key,
         buyer: escrow.buyer,
         amount: total_to_refund,
-        reason,
+        reason: RefundReason::BuyerCancelBeforeShip,
     });
 
-    msg!("Escrow {} cancelled | initiator: {}", escrow_key, signer_key);
+    msg!("Escrow {} cancelled by buyer", escrow_key);
     Ok(())
 }
